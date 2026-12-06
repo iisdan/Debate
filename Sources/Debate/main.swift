@@ -50,6 +50,19 @@ struct Audit: Codable, Identifiable {
             try JSONEncoder().encode(Snapshot(arguments: arguments, audits: audits, visits: visits, reports: reports)).write(to: file, options: .atomic)
         } catch { print("Storage error:", error) }
     }
+    var auditIntegrity: Bool {
+        var previous = "genesis"
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        for original in audits {
+            guard original.previous == previous else { return false }
+            var copy = original; copy.digest = ""
+            guard let data = try? encoder.encode(copy) else { return false }
+            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard hash == original.digest else { return false }
+            previous = hash
+        }
+        return true
+    }
     func record(_ submission: String, context: String, response: String) {
         var a = Audit(submission: submission, context: context, response: response, model: "qwen3:8b", previous: audits.last?.digest ?? "genesis", digest: "")
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -99,6 +112,7 @@ struct Home: View {
     @State private var result: Review?
     @State private var error = ""
     @State private var showAudit = false
+    @State private var showGraph = false
     @State private var evidence: [EvidenceCandidate] = []
     @State private var searchingEvidence = false
     @State private var evidenceError = ""
@@ -134,6 +148,7 @@ struct Home: View {
                         Button("Report") { store.reports.append(node.id.uuidString); store.save() }.buttonStyle(.plain).foregroundStyle(.secondary)
                     }.padding(.bottom, 24)
                     Text("Replies").font(.headline)
+                    Button("View argument map") { showGraph = true }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.top, 8)
                 } else {
                     HStack(spacing: 24) {
                         ForEach(["For you","Recent","Popular"], id: \.self) { tab in
@@ -162,10 +177,17 @@ struct Home: View {
                 }
             }.frame(maxWidth: 680).padding(.horizontal, 32)
             if composing { composer }
+        }.sheet(isPresented: $showGraph) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack { Text("Argument map").font(.title2.bold()); Spacer(); Button("Done") { showGraph = false } }
+                ScrollView([.horizontal, .vertical]) {
+                    ArgumentMap(nodes: store.arguments, select: { id in selected = id; showGraph = false })
+                }
+            }.padding(24).frame(minWidth: 600, minHeight: 450)
         }.sheet(isPresented: $showAudit) {
             VStack(alignment: .leading) {
                 HStack { Text("Verification records").font(.title2.bold()); Spacer(); Button("Done") { showAudit = false } }
-                Text("Local records only. Not independently verified.").foregroundStyle(.secondary)
+                Text(store.auditIntegrity ? "Local hash chain intact. Not independently verified." : "Warning: local audit integrity check failed.").foregroundStyle(.secondary)
                 List(store.audits.reversed()) { audit in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(audit.submission).font(.headline)
@@ -202,6 +224,9 @@ struct Home: View {
                                         let found = try await EvidenceSearch.search(claim)
                                         for item in found where !evidence.contains(where: { $0.id == item.id }) { evidence.append(item) }
                                     }
+                                let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+                                    let snapshot = try encoder.encode(evidence)
+                                    store.record(draft, context: "Evidence discovery candidates only", response: String(decoding: snapshot, as: UTF8.self))
                                 } catch { evidenceError = "Source search failed." }
                             }
                         }.disabled(searchingEvidence)
@@ -211,7 +236,7 @@ struct Home: View {
                                 ForEach(evidence) { item in
                                     VStack(alignment: .leading, spacing: 4) {
                                         Link(item.title, destination: item.url)
-                                        Text(item.status).font(.caption).foregroundStyle(.secondary)
+                                        Text(item.provider + " · " + item.status).font(.caption).foregroundStyle(.secondary)
                                         Text(item.excerpt).font(.caption)
                                     }
                                 }
@@ -222,7 +247,7 @@ struct Home: View {
                         Button("Revise") { self.result = nil; evidence = []; evidenceError = "" }.disabled(searchingEvidence)
                         Spacer()
                         Button("Challenge") { store.reports.append("Referee challenge: " + draft); store.save(); self.result = nil; evidence = [] }.disabled(searchingEvidence)
-                        if result.eligible {
+                        if result.eligible && store.auditIntegrity {
                             Button("Publish locally") { store.arguments.append(Argument(parent: selected, text: draft, review: result)); store.save(); composing = false; self.result = nil }.buttonStyle(.borderedProminent).tint(.black)
                         }
                     }
