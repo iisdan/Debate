@@ -90,7 +90,18 @@ struct Referee {
     }
 }
 
+final class DebateAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            NSApplication.shared.windows.first(where: { $0.canBecomeKey })?.makeKeyAndOrderFront(nil)
+        }
+    }
+}
+
 @main struct DebateApp: App {
+    @NSApplicationDelegateAdaptor(DebateAppDelegate.self) private var delegate
     @StateObject private var store = Store()
     var body: some Scene { WindowGroup { Home().environmentObject(store).preferredColorScheme(.light) }.defaultSize(width: 920, height: 780) }
 }
