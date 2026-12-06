@@ -99,6 +99,9 @@ struct Home: View {
     @State private var result: Review?
     @State private var error = ""
     @State private var showAudit = false
+    @State private var evidence: [EvidenceCandidate] = []
+    @State private var searchingEvidence = false
+    @State private var evidenceError = ""
     private var current: Argument? { store.arguments.first { $0.id == selected } }
     private var visible: [Argument] {
         let nodes = store.arguments.filter { $0.parent == selected && (search.isEmpty || $0.text.localizedCaseInsensitiveContains(search)) }
@@ -188,10 +191,37 @@ struct Home: View {
                     ForEach(Array(result.factualClaims.enumerated()), id: \.offset) { _, claim in
                         Text("Evidence required: " + claim).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if !result.factualClaims.isEmpty {
+                        Button(searchingEvidence ? "Searching…" : "Find sources") {
+                            searchingEvidence = true; evidence = []; evidenceError = ""
+                            let claims = result.factualClaims
+                            Task {
+                                defer { searchingEvidence = false }
+                                do {
+                                    for claim in claims.prefix(5) {
+                                        let found = try await EvidenceSearch.search(claim)
+                                        for item in found where !evidence.contains(where: { $0.id == item.id }) { evidence.append(item) }
+                                    }
+                                } catch { evidenceError = "Source search failed." }
+                            }
+                        }.disabled(searchingEvidence)
+                        if !evidenceError.isEmpty { Text(evidenceError).foregroundStyle(.secondary) }
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(evidence) { item in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Link(item.title, destination: item.url)
+                                        Text(item.status).font(.caption).foregroundStyle(.secondary)
+                                        Text(item.excerpt).font(.caption)
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: evidence.isEmpty ? 0 : 160)
+                    }
                     HStack {
-                        Button("Revise") { self.result = nil }
+                        Button("Revise") { self.result = nil; evidence = []; evidenceError = "" }.disabled(searchingEvidence)
                         Spacer()
-                        Button("Challenge") { store.reports.append("Referee challenge: " + draft); store.save(); self.result = nil }
+                        Button("Challenge") { store.reports.append("Referee challenge: " + draft); store.save(); self.result = nil; evidence = [] }.disabled(searchingEvidence)
                         if result.eligible {
                             Button("Publish locally") { store.arguments.append(Argument(parent: selected, text: draft, review: result)); store.save(); composing = false; self.result = nil }.buttonStyle(.borderedProminent).tint(.black)
                         }
