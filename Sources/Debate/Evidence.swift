@@ -23,7 +23,7 @@ enum EvidenceSearch {
     }
 
     // Discovery only. Search snippets are not proof or verified quotations.
-    static func search(_ claim: String) async throws -> [EvidenceCandidate] {
+    static func wikipedia(_ claim: String) async throws -> [EvidenceCandidate] {
         var components = URLComponents(string: "https://en.wikipedia.org/w/api.php")!
         components.queryItems = [
             .init(name: "action", value: "query"),
@@ -46,5 +46,39 @@ enum EvidenceSearch {
                 excerpt: hit.snippet.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression),
                 provider: "Wikipedia")
         }
+    }
+}
+
+extension EvidenceSearch {
+    private struct Crossref: Decodable {
+        struct Message: Decodable {
+            struct Work: Decodable {
+                let DOI: String
+                let title: [String]?
+                let abstract: String?
+                let type: String?
+            }
+            let items: [Work]
+        }
+        let message: Message
+    }
+    static func scholarly(_ claim: String) async throws -> [EvidenceCandidate] {
+        var components = URLComponents(string: "https://api.crossref.org/works")!
+        components.queryItems = [.init(name: "query.bibliographic", value: String(claim.prefix(300))), .init(name: "rows", value: "5"), .init(name: "select", value: "DOI,title,abstract,type")]
+        var req = URLRequest(url: components.url!)
+        req.timeoutInterval = 20
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 2_000_000 else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode(Crossref.self, from: data).message.items.compactMap { work in
+            guard let title = work.title?.first, let url = URL(string: "https://doi.org/" + work.DOI) else { return nil }
+            return EvidenceCandidate(title: title, url: url, excerpt: String((work.abstract ?? "No abstract provided.").replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).prefix(6000)), provider: "Crossref • " + (work.type ?? "work"))
+        }
+    }
+    static func search(_ claim: String) async throws -> [EvidenceCandidate] {
+        async let papers = try? scholarly(claim)
+        async let background = try? wikipedia(claim)
+        let (p, b) = await (papers, background)
+        guard p != nil || b != nil else { throw URLError(.cannotConnectToHost) }
+        return (p ?? []) + (b ?? [])
     }
 }
