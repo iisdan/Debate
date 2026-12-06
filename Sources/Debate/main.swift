@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import Foundation
 import CryptoKit
 
 struct Argument: Codable, Identifiable {
@@ -9,6 +11,7 @@ struct Argument: Codable, Identifiable {
     var review: Review?
 }
 struct Review: Codable {
+    var eligible: Bool { verdict == "eligible" && factualClaims.isEmpty && !explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var verdict: String
     var explanation: String
     var factualClaims: [String]
@@ -77,6 +80,13 @@ struct Referee {
 @main struct DebateApp: App {
     @StateObject private var store = Store()
     var body: some Scene { WindowGroup { Home().environmentObject(store).preferredColorScheme(.light) }.defaultSize(width: 920, height: 780) }
+}
+struct RefereeArtwork: View {
+    var body: some View {
+        if let image = NSImage(contentsOf: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Debate/referee.png")) {
+            Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 220).accessibilityLabel("Referee blowing a whistle")
+        }
+    }
 }
 struct Home: View {
     @EnvironmentObject var store: Store
@@ -156,7 +166,10 @@ struct Home: View {
                 List(store.audits.reversed()) { audit in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(audit.submission).font(.headline)
+                        Text("Context: " + audit.context).textSelection(.enabled)
+                        Text("Model: " + audit.model).font(.caption)
                         Text(audit.response).textSelection(.enabled)
+                        Button("Report review") { store.reports.append("Audit: " + audit.id.uuidString); store.save() }.buttonStyle(.plain)
                         Text(audit.digest).font(.caption.monospaced()).textSelection(.enabled)
                     }.padding(.vertical, 8)
                 }
@@ -169,7 +182,8 @@ struct Home: View {
             VStack(spacing: 16) {
                 if let result {
                     Text("Referee").font(.caption).foregroundStyle(.secondary)
-                    Text(result.verdict == "eligible" && result.factualClaims.isEmpty ? "Ready for local publication" : "Hold on.").font(.title2.bold())
+                    if !result.eligible { RefereeArtwork() }
+                    Text(result.eligible ? "Ready for local publication" : "Hold on.").font(.title2.bold())
                     Text(result.explanation).frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(Array(result.factualClaims.enumerated()), id: \.offset) { _, claim in
                         Text("Evidence required: " + claim).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
@@ -178,13 +192,13 @@ struct Home: View {
                         Button("Revise") { self.result = nil }
                         Spacer()
                         Button("Challenge") { store.reports.append("Referee challenge: " + draft); store.save(); self.result = nil }
-                        if result.verdict == "eligible" && result.factualClaims.isEmpty {
+                        if result.eligible {
                             Button("Publish locally") { store.arguments.append(Argument(parent: selected, text: draft, review: result)); store.save(); composing = false; self.result = nil }.buttonStyle(.borderedProminent).tint(.black)
                         }
                     }
                 } else {
                     HStack { Text("Your argument").font(.title2.bold()); Spacer(); Button("Cancel") { composing = false }.disabled(checking) }
-                    TextEditor(text: $draft).font(.system(size: 17)).frame(height: 150).padding(8).overlay(Rectangle().stroke(Color.gray.opacity(0.25)))
+                    TextEditor(text: $draft).disabled(checking).font(.system(size: 17)).frame(height: 150).padding(8).overlay(Rectangle().stroke(Color.gray.opacity(0.25)))
                     if !error.isEmpty { Text(error).foregroundStyle(.red).font(.subheadline) }
                     Button(checking ? "Reviewing…" : "Submit") {
                         let submission = draft
@@ -195,6 +209,7 @@ struct Home: View {
                             do {
                                 let (review, raw) = try await Referee.review(submission, context: context)
                                 store.record(submission, context: context, response: raw)
+                                guard draft == submission else { self.error = "Argument changed. Submit again."; return }
                                 result = review
                             } catch { self.error = "Review unavailable. Start local Ollama with qwen3:8b. Nothing was published." }
                         }
